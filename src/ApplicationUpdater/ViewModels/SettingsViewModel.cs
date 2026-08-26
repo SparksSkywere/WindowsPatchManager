@@ -32,6 +32,14 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _wslEnabled;
     [ObservableProperty] private bool _wslIncludeDistroPackages;
     [ObservableProperty] private bool _microsoftOfficeEnabled;
+    [ObservableProperty] private bool _appxEnabled;
+    [ObservableProperty] private bool _vsCodeEnabled;
+    [ObservableProperty] private bool _scoopEnabled;
+    [ObservableProperty] private bool _visualStudioEnabled;
+    [ObservableProperty] private bool _dotNetToolEnabled;
+    [ObservableProperty] private bool _powerShellGalleryEnabled;
+
+
     [ObservableProperty] private string _gitHubReposText = string.Empty;
     [ObservableProperty] private string _gitHubToken = string.Empty;
     [ObservableProperty] private bool _selfUpdateEnabled;
@@ -97,6 +105,14 @@ public partial class SettingsViewModel : ObservableObject
         WslEnabled = c.UpdateSources.Wsl.Enabled && c.Wsl.Enabled;
         WslIncludeDistroPackages = c.Wsl.IncludeDistroPackages;
         MicrosoftOfficeEnabled = c.UpdateSources.MicrosoftOffice.Enabled;
+        AppxEnabled = c.UpdateSources.Appx.Enabled;
+        VsCodeEnabled = c.UpdateSources.VsCode.Enabled;
+        ScoopEnabled = c.UpdateSources.Scoop.Enabled;
+        VisualStudioEnabled = c.UpdateSources.VisualStudio.Enabled;
+        DotNetToolEnabled = c.UpdateSources.DotNetTool.Enabled;
+        PowerShellGalleryEnabled = c.UpdateSources.PowerShellGallery.Enabled;
+
+
         GitHubToken = c.GitHub.Token ?? string.Empty;
         SelfUpdateEnabled = c.GitHub.SelfUpdate.Enabled;
         SelfUpdateRepo = string.IsNullOrWhiteSpace(c.GitHub.SelfUpdate.Owner)
@@ -160,6 +176,13 @@ public partial class SettingsViewModel : ObservableObject
         c.Wsl.Enabled = WslEnabled;
         c.Wsl.IncludeDistroPackages = WslIncludeDistroPackages;
         c.UpdateSources.MicrosoftOffice.Enabled = MicrosoftOfficeEnabled;
+        c.UpdateSources.Appx.Enabled = AppxEnabled;
+        c.UpdateSources.VsCode.Enabled = VsCodeEnabled;
+        c.UpdateSources.Scoop.Enabled = ScoopEnabled;
+        c.UpdateSources.VisualStudio.Enabled = VisualStudioEnabled;
+        c.UpdateSources.DotNetTool.Enabled = DotNetToolEnabled;
+        c.UpdateSources.PowerShellGallery.Enabled = PowerShellGalleryEnabled;
+
         c.GitHub.SelfUpdate.Enabled = SelfUpdateEnabled;
         if (!string.IsNullOrWhiteSpace(SelfUpdateRepo) && SelfUpdateRepo.Contains('/'))
         {

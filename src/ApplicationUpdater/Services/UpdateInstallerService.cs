@@ -12,6 +12,7 @@ public sealed class UpdateInstallerService
     private readonly ChocolateyService _chocolatey;
     private readonly WslUpdateService _wsl;
     private readonly OfficeUpdateService _office;
+    private readonly ExtraUpdateSourceHub _extra;
     private readonly LogService _log;
     private readonly UnknownVersionStore _unknownVersions;
 
@@ -21,6 +22,7 @@ public sealed class UpdateInstallerService
         ChocolateyService chocolatey,
         WslUpdateService wsl,
         OfficeUpdateService office,
+        ExtraUpdateSourceHub extra,
         LogService log,
         UnknownVersionStore unknownVersions)
     {
@@ -29,6 +31,7 @@ public sealed class UpdateInstallerService
         _chocolatey = chocolatey;
         _wsl = wsl;
         _office = office;
+        _extra = extra;
         _log = log;
         _unknownVersions = unknownVersions;
     }
@@ -143,6 +146,9 @@ public sealed class UpdateInstallerService
 
     public Task<UpdateResult> InstallSingleAsync(ProgramInfo program, CancellationToken ct = default)
     {
+        if (_extra.Handles(program.Source))
+            return _extra.UpgradeAsync(program, null, 0, 1, ct);
+
         return program.Source switch
         {
             PackageSource.Chocolatey => _chocolatey.UpgradeAsync(program, ct),
@@ -169,16 +175,7 @@ public sealed class UpdateInstallerService
     /// </summary>
     private static List<ProgramInfo> DeduplicateByProduct(List<ProgramInfo> programs)
     {
-        static int Priority(PackageSource s) => s switch
-        {
-            PackageSource.MicrosoftStore => 0,
-            PackageSource.Winget => 0,
-            PackageSource.Wsl => 0,
-            PackageSource.Office => 0,
-            PackageSource.Chocolatey => 1,
-            PackageSource.Registry => 2,
-            _ => 3
-        };
+        static int Priority(PackageSource s) => PackageSourceNames.DedupPriority(s);
 
         static string Normalize(string name)
         {

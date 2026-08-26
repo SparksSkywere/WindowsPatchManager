@@ -113,12 +113,23 @@ public partial class MainWindow : Window
 
     private void ProgramList_ColumnHeader_Click(object sender, RoutedEventArgs e)
     {
+        // Clicks on / in the select-all checkbox column must not sort or clear selection.
+        if (e.OriginalSource is CheckBox ||
+            (e.OriginalSource is DependencyObject d && FindParent<CheckBox>(d) is not null))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.OriginalSource is not GridViewColumnHeader header)
             return;
 
         // Ignore select-all checkbox column and non-text headers
-        if (header.Column?.Header is CheckBox || e.OriginalSource is CheckBox)
+        if (header.Column?.Header is CheckBox)
+        {
+            e.Handled = true;
             return;
+        }
 
         var rawHeader = header.Column?.Header?.ToString()
                         ?? (header.Content as TextBlock)?.Text
@@ -178,8 +189,10 @@ public partial class MainWindow : Window
 
         if (dep is ListViewItem item)
         {
-            item.IsSelected = true;
+            // Keep ListView keyboard/context focus without clearing checkbox multi-select
             item.Focus();
+            if (item.DataContext is ProgramItemViewModel row && !row.IsSelected)
+                row.IsSelected = true;
             ResolveClickedColumn(e.GetPosition(ProgramList));
         }
     }
@@ -383,6 +396,18 @@ public partial class MainWindow : Window
         {
             // Clipboard can be locked by other apps; ignore
         }
+    }
+
+    private static T? FindParent<T>(DependencyObject? child) where T : DependencyObject
+    {
+        while (child is not null)
+        {
+            if (child is T match)
+                return match;
+            child = VisualTreeHelper.GetParent(child);
+        }
+
+        return null;
     }
 
     private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject

@@ -189,6 +189,13 @@ public static class ThemeManager
             : Blend(t.Window, t.Face, 0.15));
         set("ControlHoverBrush", t.Hover);
         set("ControlPressedBrush", Blend(t.Hover, t.Shadow, 0.35));
+
+        // Secondary / Cancel buttons — Face/PrimaryButton chrome so they are never system-white
+        var secondary = t.PrimaryButton;
+        set("SecondaryButtonBrush", secondary);
+        set("SecondaryButtonHoverBrush", t.Hover);
+        set("SecondaryButtonPressedBrush", Blend(t.Hover, t.Shadow, 0.35));
+
         set("HeaderBackgroundBrush", t.Face);
         set("ScrollBarBrush", t.Shadow);
         set("ScrollBarHoverBrush", t.DarkShadow);

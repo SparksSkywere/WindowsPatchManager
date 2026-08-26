@@ -54,6 +54,13 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isUpdateTab = true;
     [ObservableProperty] private bool _isInstallTab;
     [ObservableProperty] private bool _isUninstallTab;
+    [ObservableProperty] private string _selectedSourceFilter = AllSourcesFilter;
+
+    public const string AllSourcesFilter = "All sources";
+
+    public ObservableCollection<string> SourceFilterOptions { get; } = [AllSourcesFilter];
+
+    private bool _rebuildingSourceFilter;
 
     /// <summary>
     /// Header checkbox: true = all selected, false = none, null = partial.
@@ -119,7 +126,16 @@ public partial class MainViewModel : ObservableObject
         _ => ProgramsView
     };
 
-    partial void OnSearchTextChanged(string value) =>
+    partial void OnSearchTextChanged(string value) => RefreshAllViews();
+
+    partial void OnSelectedSourceFilterChanged(string value)
+    {
+        if (_rebuildingSourceFilter)
+            return;
+        RefreshAllViews();
+    }
+
+    private void RefreshAllViews() =>
         UiThread.Post(() =>
         {
             ProgramsView.Refresh();
@@ -127,6 +143,7 @@ public partial class MainViewModel : ObservableObject
             WindowsUpdatesView.Refresh();
             InstallResultsView.Refresh();
             UninstallListView.Refresh();
+            RefreshSummary();
         });
 
     partial void OnShowUpdatesOnlyChanged(bool value)
@@ -150,6 +167,7 @@ public partial class MainViewModel : ObservableObject
         IsInstallTab = value == 3;
         IsUninstallTab = value == 4;
         OnPropertyChanged(nameof(ActiveView));
+        RebuildSourceFilterOptions();
         RefreshSummary();
         UpdateEmptyState();
         UpdateSelectAllHeader();
@@ -174,6 +192,11 @@ public partial class MainViewModel : ObservableObject
 
         // "Show updates only" only applies to update tabs
         if (IsUpdateTab && ShowUpdatesOnly && !item.UpdateAvailable)
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(SelectedSourceFilter) &&
+            !SelectedSourceFilter.Equals(AllSourcesFilter, StringComparison.OrdinalIgnoreCase) &&
+            !item.Source.Equals(SelectedSourceFilter, StringComparison.OrdinalIgnoreCase))
             return false;
 
         if (string.IsNullOrWhiteSpace(SearchText))
@@ -201,10 +224,8 @@ public partial class MainViewModel : ObservableObject
         if (restartingForUpdate)
             return;
 
-        // 2) Initial scan populates Applications, Drivers, and Windows Update together.
+        // 2) One pass: programs (+ update check), drivers, and Windows Update together.
         await ScanAllUpdateTabsAsync().ConfigureAwait(true);
-        if (_patchManager.Config.Config.General.AutoCheckUpdates)
-            await CheckUpdatesAsync().ConfigureAwait(true);
     }
 
     /// <summary>
@@ -364,30 +385,42 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Scans applications + drivers & Windows Update (used on launch and from Applications Scan).
+    /// One busy pass: inventory + update check for programs, plus drivers and Windows Update,
+    /// all started together.
     /// </summary>
     private async Task ScanAllUpdateTabsAsync()
     {
         IsShowingHistory = false;
-        await RunBusyAsync("Scanning applications, drivers & Windows Update…", async (ct, progress) =>
+        await RunBusyAsync("Scanning for updates…", async (ct, progress) =>
         {
-            progress.Report(new ScanProgress { Message = "Scanning applications…", Percent = 5 });
-            var apps = await _patchManager.ScanAsync(progress, ct).ConfigureAwait(false);
-            UiThread.Send(() => ReplaceList(Programs, apps));
+            progress.Report(new ScanProgress { Message = "Scanning for updates…", Percent = 5 });
 
-            progress.Report(new ScanProgress { Message = "Scanning drivers…", Percent = 45 });
-            var drivers = await _patchManager.ScanDriversAsync(progress, ct).ConfigureAwait(false);
-            UiThread.Send(() => ReplaceList(Drivers, drivers));
+            // Programs: scan then check (check needs inventory). Drivers + WU run alongside.
+            var programsTask = Task.Run(async () =>
+            {
+                await _patchManager.ScanAsync(progress: null, ct).ConfigureAwait(false);
+                return await _patchManager.CheckUpdatesAsync(progress: null, ct).ConfigureAwait(false);
+            }, ct);
 
-            progress.Report(new ScanProgress { Message = "Scanning Windows Update / CVE…", Percent = 75 });
-            var wu = await _patchManager.ScanWindowsUpdatesAsync(progress, ct).ConfigureAwait(false);
+            var driversTask = _patchManager.ScanDriversAsync(progress: null, ct);
+            var wuTask = _patchManager.ScanWindowsUpdatesAsync(progress: null, ct);
+
+            await Task.WhenAll(programsTask, driversTask, wuTask).ConfigureAwait(false);
+
+            var drivers = await driversTask.ConfigureAwait(false);
+            var wu = await wuTask.ConfigureAwait(false);
+            _ = await programsTask.ConfigureAwait(false);
+
             UiThread.Send(() =>
             {
+                ReplaceList(Programs, _patchManager.Programs);
+                ReplaceList(Drivers, drivers);
                 ReplaceList(WindowsUpdates, wu);
                 var critical = WindowsUpdates.Count(i =>
                     string.Equals(i.Severity, "Critical", StringComparison.OrdinalIgnoreCase));
+                var programUpdates = Programs.Count(p => p.UpdateAvailable);
                 StatusText =
-                    $"Scan complete · {Programs.Count} apps · {Drivers.Count} drivers · {WindowsUpdates.Count} Windows/CVE updates" +
+                    $"Scan complete · {programUpdates} program update(s) · {Drivers.Count} driver(s) · {WindowsUpdates.Count} Windows/CVE" +
                     (critical > 0 ? $" · {critical} Critical" : "");
             });
         }).ConfigureAwait(true);
@@ -398,39 +431,23 @@ public partial class MainViewModel : ObservableObject
     {
         IsShowingHistory = false;
 
-        // Applications tab (and initial intent): refresh all three update surfaces.
-        if (SelectedTabIndex is 0)
+        // Programs / Drivers / Windows Update: one combined pass.
+        if (SelectedTabIndex is not (3 or 4))
         {
             await ScanAllUpdateTabsAsync().ConfigureAwait(true);
             return;
         }
 
-        await RunBusyAsync("Scanning…", async (ct, progress) =>
+        await RunBusyAsync("Scanning for updates…", async (ct, progress) =>
         {
-            if (SelectedTabIndex == 1)
-            {
-                var list = await _patchManager.ScanDriversAsync(progress, ct).ConfigureAwait(false);
-                UiThread.Send(() => ReplaceList(Drivers, list));
-            }
-            else if (SelectedTabIndex == 2)
-            {
-                var list = await _patchManager.ScanWindowsUpdatesAsync(progress, ct).ConfigureAwait(false);
-                UiThread.Send(() => ReplaceList(WindowsUpdates, list));
-            }
-            else if (SelectedTabIndex == 4)
+            if (SelectedTabIndex == 4)
             {
                 var list = await _patchManager.ListWingetInstalledAsync(ct).ConfigureAwait(false);
                 UiThread.Send(() => ReplaceList(UninstallList, list));
             }
-            else if (SelectedTabIndex == 3)
-            {
-                // Install tab: scan is catalog search via CatalogQuery
-                await SearchCatalogInternalAsync(ct, progress).ConfigureAwait(false);
-            }
             else
             {
-                var list = await _patchManager.ScanAsync(progress, ct).ConfigureAwait(false);
-                UiThread.Send(() => ReplaceList(Programs, list));
+                await SearchCatalogInternalAsync(ct, progress).ConfigureAwait(false);
             }
         }).ConfigureAwait(true);
     }
@@ -603,34 +620,28 @@ public partial class MainViewModel : ObservableObject
     private async Task CheckUpdatesAsync()
     {
         IsShowingHistory = false;
-        await RunBusyAsync("Checking for updates…", async (ct, progress) =>
+        // Same combined pass as Scan — keeps drivers / WU / programs in sync.
+        if (SelectedTabIndex is not (3 or 4))
         {
-            if (SelectedTabIndex == 1)
-            {
-                var list = await _patchManager.ScanDriversAsync(progress, ct).ConfigureAwait(false);
-                UiThread.Send(() => ReplaceList(Drivers, list));
-            }
-            else if (SelectedTabIndex == 2)
-            {
-                var list = await _patchManager.ScanWindowsUpdatesAsync(progress, ct).ConfigureAwait(false);
-                UiThread.Send(() => ReplaceList(WindowsUpdates, list));
-            }
-            else
-            {
-                if (_patchManager.Programs.Count == 0)
-                {
-                    var scanned = await _patchManager.ScanAsync(progress, ct).ConfigureAwait(false);
-                    UiThread.Send(() => ReplaceList(Programs, scanned));
-                }
+            await ScanAllUpdateTabsAsync().ConfigureAwait(true);
+            return;
+        }
 
-                await _patchManager.CheckUpdatesAsync(progress, ct).ConfigureAwait(false);
-                UiThread.Send(() =>
-                {
-                    ReplaceList(Programs, _patchManager.Programs);
-                    if (_patchManager.Config.Config.Notifications.ShowUpdateAvailable && UpdateCount > 0)
-                        StatusText = $"{UpdateCount} update(s) available";
-                });
+        await RunBusyAsync("Scanning for updates…", async (ct, progress) =>
+        {
+            if (_patchManager.Programs.Count == 0)
+            {
+                var scanned = await _patchManager.ScanAsync(progress, ct).ConfigureAwait(false);
+                UiThread.Send(() => ReplaceList(Programs, scanned));
             }
+
+            await _patchManager.CheckUpdatesAsync(progress, ct).ConfigureAwait(false);
+            UiThread.Send(() =>
+            {
+                ReplaceList(Programs, _patchManager.Programs);
+                if (_patchManager.Config.Config.Notifications.ShowUpdateAvailable && UpdateCount > 0)
+                    StatusText = $"{UpdateCount} update(s) available";
+            });
         }).ConfigureAwait(true);
     }
 
@@ -845,7 +856,9 @@ public partial class MainViewModel : ObservableObject
 
     private async Task RunUpdatesAsync(List<ProgramInfo> programs)
     {
-        await RunBusyAsync($"Updating {programs.Count} item(s)…", async (ct, _) =>
+        var tab = SelectedTabIndex;
+
+        await RunBusyAsync($"Updating {programs.Count} item(s)…", async (ct, scanProgress) =>
         {
             var progress = new Progress<UpdateProgress>(p =>
             {
@@ -897,32 +910,144 @@ public partial class MainViewModel : ObservableObject
             var results = await _patchManager.UpdateAsync(programs, progress, ct).ConfigureAwait(false);
             var ok = results.Values.Count(r => r.Success);
             var fail = results.Count - ok;
+            var rebootNeeded = results.Values.Count(r =>
+                r.Success && string.Equals(r.Output, "RebootRequired", StringComparison.Ordinal));
+            _log.Info(
+                $"Updates finished: {ok} succeeded, {fail} failed" +
+                (rebootNeeded > 0 ? $", {rebootNeeded} need reboot" : "") + ".");
 
+            // Immediately drop successful items from the visible list so firmware/driver
+            // installs that leave WU busy don't keep showing as pending while we refresh.
             UiThread.Send(() =>
             {
                 foreach (var vm in ActiveList)
                     vm.ClearProgress();
 
-                StatusText = $"Updates finished: {ok} succeeded, {fail} failed";
+                PruneSuccessfulUpdatesFromUi(results);
 
-                // Refresh active tab data
-                if (SelectedTabIndex == 0)
-                    ReplaceList(Programs, _patchManager.Programs);
-                else if (SelectedTabIndex == 1)
-                    ReplaceList(Drivers, _patchManager.Drivers);
-                else
-                    ReplaceList(WindowsUpdates, _patchManager.WindowsUpdates);
+                StatusText = rebootNeeded > 0
+                    ? $"Updates finished: {ok} ok, {fail} failed, {rebootNeeded} need reboot — refreshing…"
+                    : $"Updates finished: {ok} succeeded, {fail} failed — refreshing…";
+                BusyOverlayText = "Refreshing lists…";
+            });
 
-                if (_patchManager.Config.Config.Notifications.ShowUpdateComplete)
-                {
-                    MessageBox.Show(
-                        $"Finished updating.\n\nSucceeded: {ok}\nFailed: {fail}",
-                        "Updates complete",
-                        MessageBoxButton.OK,
-                        fail > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
-                }
+            // Re-query so lists stay accurate. Drivers/WU can hang after firmware — bound the wait.
+            await RefreshListsAfterUpdatesAsync(tab, scanProgress, ct).ConfigureAwait(false);
+
+            UiThread.Send(() =>
+            {
+                StatusText = rebootNeeded > 0
+                    ? $"Updates finished: {ok} ok, {fail} failed — reboot required for {rebootNeeded}"
+                    : $"Updates finished: {ok} succeeded, {fail} failed";
+                RefreshSummary();
+                UpdateEmptyState();
             });
         }).ConfigureAwait(true);
+    }
+
+    private void PruneSuccessfulUpdatesFromUi(IReadOnlyDictionary<string, UpdateResult> results)
+    {
+        foreach (var result in results.Values.Where(r => r.Success))
+        {
+            var key = result.Program.DisplayKey;
+            var id = result.Program.PackageId;
+
+            void Prune(ObservableCollection<ProgramItemViewModel> list)
+            {
+                for (var i = list.Count - 1; i >= 0; i--)
+                {
+                    var row = list[i];
+                    if (string.Equals(row.Model.DisplayKey, key, StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrWhiteSpace(id) &&
+                         string.Equals(row.PackageId, id, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        list.RemoveAt(i);
+                    }
+                }
+            }
+
+            Prune(Programs);
+            Prune(Drivers);
+            Prune(WindowsUpdates);
+        }
+    }
+
+    /// <summary>
+    /// After an install run, re-scan the affected tab(s) so completed updates clear from the UI.
+    /// Driver/WU refresh is time-bounded — OEM firmware often leaves the WU agent busy.
+    /// </summary>
+    private async Task RefreshListsAfterUpdatesAsync(
+        int tab,
+        IProgress<ScanProgress> progress,
+        CancellationToken ct)
+    {
+        const int driverOrWuRefreshSeconds = 90;
+
+        if (tab == 1)
+        {
+            progress.Report(new ScanProgress { Message = "Refreshing driver updates…", Percent = 90 });
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(driverOrWuRefreshSeconds));
+                var drivers = await _patchManager.ScanDriversAsync(progress, timeout.Token).ConfigureAwait(false);
+                UiThread.Send(() => ReplaceList(Drivers, drivers));
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                _log.Warn(
+                    $"Driver re-scan timed out after {driverOrWuRefreshSeconds}s " +
+                    "(Windows Update may still be finishing a firmware install). UI already cleared installed items.");
+            }
+            catch (Exception ex)
+            {
+                _log.Warn($"Driver re-scan failed: {ex.Message}");
+            }
+
+            return;
+        }
+
+        if (tab == 2)
+        {
+            progress.Report(new ScanProgress { Message = "Refreshing Windows Update / CVE…", Percent = 90 });
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(driverOrWuRefreshSeconds));
+                var wu = await _patchManager.ScanWindowsUpdatesAsync(progress, timeout.Token).ConfigureAwait(false);
+                UiThread.Send(() => ReplaceList(WindowsUpdates, wu));
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                _log.Warn(
+                    $"Windows Update re-scan timed out after {driverOrWuRefreshSeconds}s. " +
+                    "UI already cleared installed items.");
+            }
+            catch (Exception ex)
+            {
+                _log.Warn($"Windows Update re-scan failed: {ex.Message}");
+            }
+
+            return;
+        }
+
+        // Programs (and any other tab): re-check program updates so cleared flags stick.
+        progress.Report(new ScanProgress { Message = "Refreshing program updates…", Percent = 85 });
+        try
+        {
+            if (_patchManager.Programs.Count == 0)
+            {
+                var scanned = await _patchManager.ScanAsync(progress, ct).ConfigureAwait(false);
+                UiThread.Send(() => ReplaceList(Programs, scanned));
+            }
+
+            await _patchManager.CheckUpdatesAsync(progress, ct).ConfigureAwait(false);
+            UiThread.Send(() => ReplaceList(Programs, _patchManager.Programs));
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"Program update refresh failed: {ex.Message}");
+        }
     }
 
     private ProgramItemViewModel? FindRow(string key) =>
@@ -1052,8 +1177,39 @@ public partial class MainViewModel : ObservableObject
         else if (ReferenceEquals(target, UninstallList))
             UninstallListView.Refresh();
 
+        RebuildSourceFilterOptions();
         RefreshSummary();
         UpdateEmptyState();
+    }
+
+    private void RebuildSourceFilterOptions()
+    {
+        var seen = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in ActiveList)
+        {
+            if (!string.IsNullOrWhiteSpace(item.Source) && item.Source != "—")
+                seen.Add(item.Source);
+        }
+
+        var previous = SelectedSourceFilter;
+        _rebuildingSourceFilter = true;
+        try
+        {
+            SourceFilterOptions.Clear();
+            SourceFilterOptions.Add(AllSourcesFilter);
+            foreach (var label in seen)
+                SourceFilterOptions.Add(label);
+
+            SelectedSourceFilter =
+                !string.IsNullOrWhiteSpace(previous) &&
+                (previous.Equals(AllSourcesFilter, StringComparison.OrdinalIgnoreCase) || seen.Contains(previous))
+                    ? previous
+                    : AllSourcesFilter;
+        }
+        finally
+        {
+            _rebuildingSourceFilter = false;
+        }
     }
 
     private void RefreshSelectionCount()

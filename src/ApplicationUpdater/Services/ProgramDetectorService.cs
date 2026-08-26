@@ -10,6 +10,7 @@ public sealed class ProgramDetectorService
     private readonly ChocolateyService _chocolatey;
     private readonly WslUpdateService _wsl;
     private readonly OfficeUpdateService _office;
+    private readonly ExtraUpdateSourceHub _extra;
     private readonly LogService _log;
     private readonly UnknownVersionStore _unknownVersions;
 
@@ -19,6 +20,7 @@ public sealed class ProgramDetectorService
         ChocolateyService chocolatey,
         WslUpdateService wsl,
         OfficeUpdateService office,
+        ExtraUpdateSourceHub extra,
         LogService log,
         UnknownVersionStore unknownVersions)
     {
@@ -27,6 +29,7 @@ public sealed class ProgramDetectorService
         _chocolatey = chocolatey;
         _wsl = wsl;
         _office = office;
+        _extra = extra;
         _log = log;
         _unknownVersions = unknownVersions;
     }
@@ -35,69 +38,105 @@ public sealed class ProgramDetectorService
         IProgress<ScanProgress>? progress = null,
         CancellationToken ct = default)
     {
-        var combined = new List<ProgramInfo>();
+        progress?.Report(new ScanProgress { Message = "Scanning sources in parallel…", Percent = 5 });
 
-        progress?.Report(new ScanProgress { Message = "Scanning with winget...", Percent = 10 });
-        if (_config.Config.UpdateSources.Winget.Enabled)
+        // Independent sources run concurrently to cut wall-clock scan time.
+        var wingetTask = Task.Run(async () =>
         {
+            if (!_config.Config.UpdateSources.Winget.Enabled)
+                return (IReadOnlyList<ProgramInfo>)[];
             try
             {
-                var wingetPrograms = await _winget.ListInstalledAsync(ct).ConfigureAwait(false);
-                combined.AddRange(wingetPrograms);
+                return await _winget.ListInstalledAsync(ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 _log.Error($"winget scan failed: {ex.Message}");
+                return [];
             }
-        }
+        }, ct);
 
-        progress?.Report(new ScanProgress { Message = "Scanning with Chocolatey...", Percent = 40 });
-        if (_config.Config.UpdateSources.Chocolatey.Enabled)
+        var chocoTask = Task.Run(async () =>
         {
+            if (!_config.Config.UpdateSources.Chocolatey.Enabled)
+                return (IReadOnlyList<ProgramInfo>)[];
             try
             {
-                var chocoPrograms = await _chocolatey.ListInstalledAsync(ct).ConfigureAwait(false);
-                combined.AddRange(chocoPrograms);
+                return await _chocolatey.ListInstalledAsync(ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 _log.Error($"Chocolatey scan failed: {ex.Message}");
+                return [];
             }
-        }
+        }, ct);
 
-        progress?.Report(new ScanProgress { Message = "Scanning Windows registry...", Percent = 55 });
-        try
+        var registryTask = Task.Run(() =>
         {
-            var registryPrograms = RegistryScanner.Scan();
-            combined.AddRange(registryPrograms);
-            _log.Info($"Registry scan returned {registryPrograms.Count} programs.");
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"Registry scan failed: {ex.Message}");
-        }
+            try
+            {
+                var registryPrograms = RegistryScanner.Scan();
+                _log.Info($"Registry scan returned {registryPrograms.Count} programs.");
+                return (IReadOnlyList<ProgramInfo>)registryPrograms;
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"Registry scan failed: {ex.Message}");
+                return [];
+            }
+        }, ct);
 
-        progress?.Report(new ScanProgress { Message = "Scanning Windows Subsystem for Linux…", Percent = 70 });
-        try
+        var wslTask = Task.Run(async () =>
         {
-            var wslItems = await _wsl.ScanAsync(progress, ct).ConfigureAwait(false);
-            combined.AddRange(wslItems);
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"WSL scan failed: {ex.Message}");
-        }
+            try
+            {
+                return await _wsl.ScanAsync(progress: null, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"WSL scan failed: {ex.Message}");
+                return (IReadOnlyList<ProgramInfo>)[];
+            }
+        }, ct);
 
-        progress?.Report(new ScanProgress { Message = "Scanning Microsoft Office…", Percent = 80 });
-        try
+        var officeTask = Task.Run(async () =>
         {
-            var officeItems = await _office.ScanAsync(progress, ct).ConfigureAwait(false);
-            combined.AddRange(officeItems);
-        }
-        catch (Exception ex)
+            try
+            {
+                return await _office.ScanAsync(progress: null, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"Office scan failed: {ex.Message}");
+                return (IReadOnlyList<ProgramInfo>)[];
+            }
+        }, ct);
+
+        // Extra hub already fans out its sources in parallel.
+        var extraTask = Task.Run(async () =>
         {
-            _log.Error($"Office scan failed: {ex.Message}");
-        }
+            try
+            {
+                return await _extra.ScanAllAsync(progress: null, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"Extra updater scan failed: {ex.Message}");
+                return (IReadOnlyList<ProgramInfo>)[];
+            }
+        }, ct);
+
+        progress?.Report(new ScanProgress { Message = "Waiting for parallel scanners…", Percent = 35 });
+        await Task.WhenAll(wingetTask, chocoTask, registryTask, wslTask, officeTask, extraTask)
+            .ConfigureAwait(false);
+
+        var combined = new List<ProgramInfo>();
+        combined.AddRange(await wingetTask.ConfigureAwait(false));
+        combined.AddRange(await chocoTask.ConfigureAwait(false));
+        combined.AddRange(await registryTask.ConfigureAwait(false));
+        combined.AddRange(await wslTask.ConfigureAwait(false));
+        combined.AddRange(await officeTask.ConfigureAwait(false));
+        combined.AddRange(await extraTask.ConfigureAwait(false));
 
         progress?.Report(new ScanProgress { Message = "Detecting stores & versions…", Percent = 90 });
         var merged = Deduplicate(combined);
@@ -112,7 +151,7 @@ public sealed class ProgramDetectorService
             _log.Warn($"Origin enrichment skipped: {ex.Message}");
         }
 
-        _log.Info($"Scan complete: {merged.Count} unique programs.");
+        _log.Info($"Scan complete: {merged.Count} unique programs (parallel).");
         progress?.Report(new ScanProgress { Message = $"Found {merged.Count} programs", Percent = 100 });
         return merged;
     }
@@ -139,74 +178,88 @@ public sealed class ProgramDetectorService
         var upgradeMapById = new Dictionary<string, ProgramInfo>(StringComparer.OrdinalIgnoreCase);
         var upgradeMapByName = new Dictionary<string, ProgramInfo>(StringComparer.OrdinalIgnoreCase);
 
-        progress?.Report(new ScanProgress { Message = "Querying winget for upgrades...", Percent = 20 });
-        if (_config.Config.UpdateSources.Winget.Enabled)
+        progress?.Report(new ScanProgress { Message = "Checking updates in parallel…", Percent = 15 });
+
+        var wingetTask = Task.Run(async () =>
         {
+            if (!_config.Config.UpdateSources.Winget.Enabled)
+                return (IReadOnlyList<ProgramInfo>)[];
             try
             {
-                var upgrades = await _winget.ListUpgradesAsync(ct).ConfigureAwait(false);
-                foreach (var u in upgrades)
-                {
-                    if (!string.IsNullOrWhiteSpace(u.PackageId))
-                        upgradeMapById[u.PackageId] = u;
-                    if (!string.IsNullOrWhiteSpace(u.Name))
-                        upgradeMapByName[NormalizeName(u.Name)] = u;
-                }
+                return await _winget.ListUpgradesAsync(ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 _log.Error($"winget upgrade check failed: {ex.Message}");
+                return [];
             }
-        }
+        }, ct);
 
-        progress?.Report(new ScanProgress { Message = "Querying Chocolatey for outdated packages...", Percent = 45 });
-        if (_config.Config.UpdateSources.Chocolatey.Enabled)
+        var chocoTask = Task.Run(async () =>
         {
+            if (!_config.Config.UpdateSources.Chocolatey.Enabled)
+                return (IReadOnlyList<ProgramInfo>)[];
             try
             {
-                var outdated = await _chocolatey.ListOutdatedAsync(ct).ConfigureAwait(false);
-                foreach (var u in outdated)
-                {
-                    if (!string.IsNullOrWhiteSpace(u.PackageId) && !upgradeMapById.ContainsKey(u.PackageId))
-                        upgradeMapById[u.PackageId] = u;
-                    var key = NormalizeName(u.Name);
-                    if (!upgradeMapByName.ContainsKey(key))
-                        upgradeMapByName[key] = u;
-                }
+                return await _chocolatey.ListOutdatedAsync(ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 _log.Error($"Chocolatey outdated check failed: {ex.Message}");
+                return [];
             }
+        }, ct);
+
+        // WSL / Office use non-semver labels — merge after maps are built.
+        var wslTask = Task.Run(async () =>
+        {
+            try
+            {
+                return await _wsl.CheckUpdatesAsync(list, progress: null, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"WSL update check failed: {ex.Message}");
+                return (IReadOnlyList<ProgramInfo>)[];
+            }
+        }, ct);
+
+        var officeTask = Task.Run(async () =>
+        {
+            try
+            {
+                return await _office.CheckUpdatesAsync(progress: null, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"Office update check failed: {ex.Message}");
+                return (IReadOnlyList<ProgramInfo>)[];
+            }
+        }, ct);
+
+        await Task.WhenAll(wingetTask, chocoTask, wslTask, officeTask).ConfigureAwait(false);
+
+        foreach (var u in await wingetTask.ConfigureAwait(false))
+        {
+            if (!string.IsNullOrWhiteSpace(u.PackageId))
+                upgradeMapById[u.PackageId] = u;
+            if (!string.IsNullOrWhiteSpace(u.Name))
+                upgradeMapByName[NormalizeName(u.Name)] = u;
         }
 
-        // WSL platform + distro packages (flags set on rows; do not put in upgradeMap —
-        // available labels like "Latest" / "N package(s)" are not semver and must not
-        // go through ShouldOfferUpdate matching).
-        progress?.Report(new ScanProgress { Message = "Checking WSL updates...", Percent = 60 });
-        try
+        foreach (var u in await chocoTask.ConfigureAwait(false))
         {
-            var wslUpdates = await _wsl.CheckUpdatesAsync(list, progress, ct).ConfigureAwait(false);
-            MergeSpecialSourceRows(list, wslUpdates);
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"WSL update check failed: {ex.Message}");
+            if (!string.IsNullOrWhiteSpace(u.PackageId) && !upgradeMapById.ContainsKey(u.PackageId))
+                upgradeMapById[u.PackageId] = u;
+            var key = NormalizeName(u.Name);
+            if (!upgradeMapByName.ContainsKey(key))
+                upgradeMapByName[key] = u;
         }
 
-        // Microsoft Office Click-to-Run
-        progress?.Report(new ScanProgress { Message = "Checking Microsoft Office updates...", Percent = 70 });
-        try
-        {
-            var officeUpdates = await _office.CheckUpdatesAsync(progress, ct).ConfigureAwait(false);
-            MergeSpecialSourceRows(list, officeUpdates);
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"Office update check failed: {ex.Message}");
-        }
+        MergeSpecialSourceRows(list, await wslTask.ConfigureAwait(false));
+        MergeSpecialSourceRows(list, await officeTask.ConfigureAwait(false));
 
-        progress?.Report(new ScanProgress { Message = "Matching upgrades to installed programs...", Percent = 80 });
+        progress?.Report(new ScanProgress { Message = "Matching upgrades to installed programs...", Percent = 74 });
 
         // If scan list is empty, still surface upgrades as their own rows
         if (list.Count == 0)
@@ -225,8 +278,10 @@ public sealed class ProgramDetectorService
                 if (_config.IsExcluded(program))
                     continue;
 
-                // WSL / Office rows are already finalized by their dedicated services.
-                if (program.Source is PackageSource.Wsl or PackageSource.Office)
+                // Dedicated updaters (except Appx, which can adopt a Store/winget match)
+                // are finalized by their own services.
+                if (PackageSourceNames.IsDedicatedUpdater(program.Source) &&
+                    program.Source is not PackageSource.Appx)
                     continue;
 
                 ProgramInfo? upgrade = null;
@@ -281,6 +336,9 @@ public sealed class ProgramDetectorService
                     program.PackageId.StartsWith('{') ||
                     (program.PackageId.Contains('\\') && upgrade.PackageId.Contains('.')))
                     program.PackageId = upgrade.PackageId;
+                if (program.Source is PackageSource.Appx &&
+                    upgrade.Source is PackageSource.MicrosoftStore or PackageSource.Winget)
+                    program.DownloadUrl = AppxUpdateService.WingetIdPrefix + upgrade.PackageId;
                 // Prefer package-manager source for install
                 if (program.Source is PackageSource.Registry or PackageSource.Unknown)
                     program.Source = upgrade.Source;
@@ -327,6 +385,17 @@ public sealed class ProgramDetectorService
             }
         }
 
+        progress?.Report(new ScanProgress { Message = "Checking extra updaters...", Percent = 86 });
+        try
+        {
+            var extraUpdates = await _extra.CheckAllAsync(list, progress, ct).ConfigureAwait(false);
+            MergeSpecialSourceRows(list, extraUpdates);
+        }
+        catch (Exception ex)
+        {
+            _log.Error($"Extra updater check failed: {ex.Message}");
+        }
+
         // Final pass: drop any remaining false positives (equal versions / remembered installs)
         foreach (var program in list)
         {
@@ -340,8 +409,8 @@ public sealed class ProgramDetectorService
                 continue;
             }
 
-            // WSL/Office use non-semver available labels ("Latest", "N package(s)", "Channel latest")
-            if (program.Source is PackageSource.Wsl or PackageSource.Office)
+            // WSL/Office use non-semver available labels ("Latest", "Channel latest", …)
+            if (PackageSourceNames.UsesNonSemverAvailableLabel(program.Source))
                 continue;
 
             if (VersionText.IsUnknown(program.AvailableVersion) ||
@@ -390,6 +459,10 @@ public sealed class ProgramDetectorService
             existing.Origin = string.IsNullOrWhiteSpace(item.Origin) ? existing.Origin : item.Origin;
             existing.Publisher = string.IsNullOrWhiteSpace(item.Publisher) ? existing.Publisher : item.Publisher;
             existing.Notes = item.Notes ?? existing.Notes;
+            if (!string.IsNullOrWhiteSpace(item.DownloadUrl))
+                existing.DownloadUrl = item.DownloadUrl;
+            if (!string.IsNullOrWhiteSpace(item.InstallLocation))
+                existing.InstallLocation = item.InstallLocation;
             if (!VersionText.IsUnknown(item.Version))
                 existing.Version = item.Version;
             if (item.UpdateAvailable)
@@ -397,28 +470,24 @@ public sealed class ProgramDetectorService
                 existing.UpdateAvailable = true;
                 existing.AvailableVersion = item.AvailableVersion;
             }
-            else if (existing.Source is PackageSource.Wsl or PackageSource.Office)
+            else if (existing.Source is PackageSource.Appx)
+            {
+                // Appx inventory refresh must not wipe a Store/winget match already applied.
+            }
+            else if (PackageSourceNames.IsDedicatedUpdater(existing.Source))
             {
                 // Keep special-source rows honest when their own check clears the flag
                 existing.UpdateAvailable = false;
                 existing.AvailableVersion = string.Empty;
+                existing.DownloadUrl = null;
             }
         }
     }
 
     private static List<ProgramInfo> Deduplicate(List<ProgramInfo> programs)
     {
-        // Prefer store/wsl/office-specific sources, then winget > chocolatey > registry
-        int Priority(PackageSource s) => s switch
-        {
-            PackageSource.MicrosoftStore => 1,
-            PackageSource.Wsl => 1,
-            PackageSource.Office => 1,
-            PackageSource.Winget => 2,
-            PackageSource.Chocolatey => 3,
-            PackageSource.Registry => 4,
-            _ => 5
-        };
+        // Prefer native updaters (VS Code, Appx, …) then winget > chocolatey > registry
+        int Priority(PackageSource s) => PackageSourceNames.DedupPriority(s);
 
         var ordered = programs
             .OrderBy(p => Priority(p.Source))

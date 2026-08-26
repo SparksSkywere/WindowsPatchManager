@@ -71,6 +71,24 @@ public sealed class UpdateSourcesSettings
     /// Microsoft 365 / Office Click-to-Run updates via OfficeC2RClient.
     /// </summary>
     public SourceToggle MicrosoftOffice { get; set; } = new() { Enabled = true, Priority = 6 };
+
+    /// <summary>Windows AppX / MSIX inventory and Store update scan.</summary>
+    public SourceToggle Appx { get; set; } = new() { Enabled = true, Priority = 7 };
+
+    /// <summary>Visual Studio Code / Insiders / compatible editors (native update API).</summary>
+    public SourceToggle VsCode { get; set; } = new() { Enabled = true, Priority = 8 };
+
+    /// <summary>Scoop user-space package manager.</summary>
+    public SourceToggle Scoop { get; set; } = new() { Enabled = true, Priority = 9 };
+
+    /// <summary>Visual Studio Installer instances (vswhere / vs_installer).</summary>
+    public SourceToggle VisualStudio { get; set; } = new() { Enabled = true, Priority = 10 };
+
+    /// <summary>.NET global tools (<c>dotnet tool list -g</c>).</summary>
+    public SourceToggle DotNetTool { get; set; } = new() { Enabled = true, Priority = 11 };
+
+    /// <summary>PowerShell Gallery installed modules.</summary>
+    public SourceToggle PowerShellGallery { get; set; } = new() { Enabled = true, Priority = 12 };
 }
 
 /// <summary>WSL-specific scan/update options.</summary>

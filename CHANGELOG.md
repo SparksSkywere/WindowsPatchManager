@@ -9,6 +9,50 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [2.4.1] — 2026-08-25
+
+### Changed
+- **pip** and **npm** fully removed from the codebase (services, sources, Options, config).
+- **Parallel scanning**: winget, Chocolatey, registry, WSL, Office, and extra updaters (VS Code, Appx, Scoop, …) run concurrently; extra sources also fan out in parallel.
+- **Scan / Check updates** use one busy pass — **“Scanning for updates…”** — covering programs (inventory + check), drivers, and Windows Update together.
+- After installing updates, the active tab is **re-scanned** so completed items clear from the list.
+- End-of-update success/failure **dialog removed** — summary stays in the status bar and activity log.
+- Driver/firmware Windows Update installs accept EULAs, avoid ForceQuiet, and surface **reboot required**. Drivers/WU post-refresh is time-bounded.
+- Removed the perpetual **“Microsoft Store apps (Appx scan)”** Programs row. Store scanning runs automatically during update check; only Appx packages with a real pending update are listed.
+- Theme cleanup: **SecondaryButtonStyle** for Cancel / secondary actions, themed checkboxes, secondary brushes per era theme.
+
+### Fixed
+- Clicking a list row outside the checkbox no longer clears other selected rows.
+- Larger themed row/header checkboxes.
+- PowerShell Gallery updates pass **-AcceptLicense** (retry via Install-Module when needed).
+- Update runs dedupe by package id / name; winget “no matching installed package” after a sibling upgrade is treated as already current.
+- Status-bar **Cancel** and dialog Cancel buttons no longer use unthemed system colours.
+
+---
+
+## [2.4.0] — 2026-08-12
+
+### Added
+- Additional update sources, each with its own **Source** label for filtering:
+  - **VS Code** native updater (Stable / Insiders, plus VSCodium and Cursor when `product.json` is present)
+  - **Appx / MSIX** inventory (`Get-AppxPackage`) with Store/winget update matching
+  - **Scoop**
+  - **Visual Studio Installer** (vswhere + channel catalog)
+  - **.NET global tools**
+  - **PowerShell Gallery** modules
+- Toolbar **Source** filter (All sources, plus every label on the current tab — Appx, VS Code, winget, Steam, …).
+- Options toggles for each new updater.
+
+### Changed
+- Scan / Check updates / Update selected route through the matching native updater when the row’s source is not winget/Chocolatey.
+- Source column keeps dedicated updater labels (Appx, VS Code, Scoop, …) instead of collapsing them to winget.
+
+### Fixed
+- **Appx updates never flagged**: PowerShell serializes `SignatureKind` as a number (`3` = Store), so the Store-scan row and Store matching never ran. Kind is now parsed as number or name, and Appx rows match winget/msstore upgrades by package family.
+- **Driver updates missed**: search forced Windows Update (`ServerSelection=2`) and dropped optional (`BrowseOnly`) drivers. Drivers now search **Microsoft Update** first (OEM catalog), include optional driver updates, and set a WUA client id.
+
+---
+
 ## [2.3.2] — 2026-08-09
 
 ### Fixed
@@ -174,6 +218,8 @@ Previous Python-based Patch Manager (GUI + winget/Chocolatey helpers). Supersede
 
 ---
 
+[2.4.1]: https://github.com/SparksSkywere/WindowsPatchManager/releases/tag/v2.4.1
+[2.4.0]: https://github.com/SparksSkywere/WindowsPatchManager/releases/tag/v2.4.0
 [2.3.2]: https://github.com/SparksSkywere/WindowsPatchManager/releases/tag/v2.3.2
 [2.3.1]: https://github.com/SparksSkywere/WindowsPatchManager/releases/tag/v2.3.1
 [2.3.0]: https://github.com/SparksSkywere/WindowsPatchManager/releases/tag/v2.3.0

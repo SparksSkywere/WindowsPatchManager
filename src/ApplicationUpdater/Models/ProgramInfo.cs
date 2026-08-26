@@ -1,3 +1,5 @@
+using ApplicationUpdater.Helpers;
+
 namespace ApplicationUpdater.Models;
 
 public enum PackageSource
@@ -14,7 +16,19 @@ public enum PackageSource
     /// <summary>Windows Subsystem for Linux platform or distro packages.</summary>
     Wsl,
     /// <summary>Microsoft Office Click-to-Run client updates.</summary>
-    Office
+    Office,
+    /// <summary>Windows AppX / MSIX packages (Store and sideloaded).</summary>
+    Appx,
+    /// <summary>Visual Studio Code / Insiders / VSCodium / Cursor native updater.</summary>
+    VsCode,
+    /// <summary>Scoop package manager.</summary>
+    Scoop,
+    /// <summary>Visual Studio Installer (vswhere / vs_installer).</summary>
+    VisualStudio,
+    /// <summary>.NET global tools (<c>dotnet tool</c>).</summary>
+    DotNetTool,
+    /// <summary>PowerShell Gallery modules.</summary>
+    PowerShellGallery
 }
 
 public enum UpdateCategory
@@ -94,19 +108,7 @@ public sealed class ProgramInfo
                 !Origin.Equals("unknown", StringComparison.OrdinalIgnoreCase))
                 return Origin;
 
-            return Source switch
-            {
-                PackageSource.Winget => "winget",
-                PackageSource.Chocolatey => "chocolatey",
-                PackageSource.Registry => "Windows",
-                PackageSource.GitHub => "GitHub",
-                PackageSource.WindowsUpdate => "Windows Update",
-                PackageSource.Driver => "Driver",
-                PackageSource.MicrosoftStore => "Microsoft Store",
-                PackageSource.Wsl => "WSL",
-                PackageSource.Office => "Microsoft Office",
-                _ => "Windows"
-            };
+            return PackageSourceNames.For(Source);
         }
     }
 

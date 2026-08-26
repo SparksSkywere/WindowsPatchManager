@@ -1,6 +1,6 @@
 # Windows Patch Manager
 
-Windows software update manager from **Skywere Industries**. Scan installed applications and install available updates using **Windows Package Manager (winget)**, **Microsoft Store** (msstore), **Chocolatey**, **GitHub Releases**, **Windows Subsystem for Linux (WSL)**, **Microsoft Office / Microsoft 365** (Click-to-Run), plus tabs for **driver updates** and **Windows Update / CVE** security scanning (MSRC Critical/Important KBs).
+Windows software update manager from **Skywere Industries**. Scan installed applications and install available updates using **Windows Package Manager (winget)**, **Microsoft Store** (msstore), **Appx / MSIX**, **Visual Studio Code** (native updater), **Scoop**, **Visual Studio Installer**, **.NET global tools**, **PowerShell Gallery**, **Chocolatey**, **GitHub Releases**, **Windows Subsystem for Linux (WSL)**, **Microsoft Office / Microsoft 365** (Click-to-Run), plus tabs for **driver updates** and **Windows Update / CVE** security scanning (MSRC Critical/Important KBs). Independent sources are scanned **in parallel**. Each updater is a **Source** you can filter on.
 
 This is the .NET release of Windows Patch Manager (replacing the earlier Python edition).
 
@@ -40,10 +40,10 @@ Publisher in Apps & Features: **Skywere Industries**.
 
 1. Launch **Windows Patch Manager**
 2. Use tabs: **Programs** · **Drivers** · **Windows Update / CVE**
-3. **Scan** loads the active tab (Windows Update tab also runs the CVE/KB security scan)
-4. **Check updates** queries upgrades (winget / Microsoft Store / Chocolatey / GitHub / WSL / Office / WU)
-5. Columns show **Current**, **Available**, **Progress %**, **Last updated**
-6. Select items (or **Update all**) to install
+3. **Scan** / **Check updates** run one pass — **“Scanning for updates…”** — for programs, drivers, and Windows Update / CVE together (sources in parallel)
+4. Use **Filter** and the **Source** list to show one updater (Appx, VS Code, winget, Steam, …)
+5. Columns show **Current**, **Available**, **Severity** / **CVE** / **KB** (WU tab), **Progress %**, **Last updated**
+6. Select items (or **Update all**) to install; when finished the list refreshes automatically (no completion dialog)
 
 ### GitHub projects
 **Options → General → GitHub tracked projects** — one line per repo:
@@ -70,9 +70,17 @@ Requires a published GitHub Release with `WindowsPatchManager-Setup.exe` or `.ms
 | Source | How it works |
 |--------|----------------|
 | **Microsoft Store** | winget `msstore` source — Store apps are labeled and upgraded with `--source msstore` |
+| **Appx** | AppX / MSIX inventory (`Get-AppxPackage`); **Check updates** requests a Store catalog scan and lists only packages with a real pending Store/winget update |
+| **VS Code** | Visual Studio Code, Insiders, VSCodium, and Cursor via `product.json` and the editor update API (user vs system installer) |
+| **Scoop** | `scoop list` / `scoop status` / `scoop update` |
+| **Visual Studio** | vswhere instances + channel catalog; update via Visual Studio Installer |
+| **.NET tool** | `dotnet tool list -g` and nuget.org; update with `dotnet tool update -g` |
+| **PowerShell Gallery** | `Get-InstalledModule` / `Find-Module` / `Update-Module` (`-AcceptLicense` when agreements are enabled) |
 | **WSL** | Platform via `wsl --update` / `Microsoft.WSL`; optional apt/dnf/zypper/pacman upgrades inside distros |
 | **Microsoft Office** | Click-to-Run via `OfficeC2RClient.exe /update` when Office/Microsoft 365 is installed |
-| **Windows Update / CVE** | Pending WU software patches with CVE + severity + KB; installed-KB inventory; optional [MSRC](https://api.msrc.microsoft.com/) gap scan for missing Critical/Important security KBs |
+| **Windows Update / CVE** | Pending WU software/driver patches with CVE + severity + KB; MSRC used to enrich real WU packages (uninstallable MSRC-only gaps hidden by default) |
+
+The **Source** column (and the Source filter next to the search box) uses these labels, plus store origins such as Steam, Epic, and Xbox when they are detected.
 
 ### CVE / security KB scan
 On **Windows Update / CVE** (or initial full scan):

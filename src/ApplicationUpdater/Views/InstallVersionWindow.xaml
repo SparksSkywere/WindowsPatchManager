@@ -17,7 +17,7 @@
                     IsDefault="True" Click="Install_Click" Style="{StaticResource PrimaryButtonStyle}"
                     IsEnabled="False"/>
             <Button Content="Cancel" Width="88" Height="28"
-                    IsCancel="True" Click="Cancel_Click" Style="{StaticResource ToolbarButtonStyle}"/>
+                    IsCancel="True" Click="Cancel_Click" Style="{StaticResource SecondaryButtonStyle}"/>
         </StackPanel>
 
         <StackPanel>

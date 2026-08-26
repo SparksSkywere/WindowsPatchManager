@@ -768,6 +768,19 @@ public sealed class WingetService
             // If user cancelled UAC, stop retrying elevated/interactive paths that need admin
             if (reason.Contains("cancelled", StringComparison.OrdinalIgnoreCase))
                 break;
+
+            // Package already upgraded in this session / no longer listed as installed under this id.
+            // Don't burn through the rest of the ladder with the same hard failure.
+            if (IsAlreadyCurrentOrGone(last))
+            {
+                result.Success = true;
+                result.EndTime = DateTime.Now;
+                ApplyInstalledVersion(program);
+                _log.Info(
+                    $"{program.Name}: winget reports no matching installed/upgradable package — " +
+                    "treating as already current.");
+                return result;
+            }
         }
 
         result.Success = false;
@@ -778,6 +791,19 @@ public sealed class WingetService
             _log.Error(Truncate(last!.CombinedOutput, 800));
 
         return result;
+    }
+
+    /// <summary>
+    /// winget returns these when the package was already upgraded, removed, or the id no longer
+    /// matches an installed row — not a real installer failure.
+    /// </summary>
+    private static bool IsAlreadyCurrentOrGone(ProcessResult proc)
+    {
+        var text = proc.CombinedOutput ?? string.Empty;
+        return text.Contains("No installed package found matching input criteria", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("No package found matching input criteria", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("No available upgrade", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("No newer package versions are available", StringComparison.OrdinalIgnoreCase);
     }
 
     private List<WingetAttempt> BuildAttempts(ProgramInfo program, bool isRemoveOnly, bool isUnknownVersion)
@@ -974,7 +1000,8 @@ public sealed class WingetService
                lower.Contains("successfully upgraded") ||
                lower.Contains("no applicable update") ||
                lower.Contains("is already installed") ||
-               lower.Contains("no available upgrade");
+               lower.Contains("no available upgrade") ||
+               lower.Contains("no newer package versions are available");
     }
 
     private static string? ExtractError(ProcessResult? proc)

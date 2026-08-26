@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+﻿<?xml version="1.0" encoding="UTF-8"?>
 <!--
   Burn Setup.exe bootstrapper for Windows Patch Manager.
 
@@ -18,7 +18,7 @@
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
 
   <Bundle Name="Windows Patch Manager"
-          Version="2.3.2"
+          Version="2.4.1"
           Manufacturer="Skywere Industries"
           UpgradeCode="D4E5F6A7-B8C9-4A12-D345-6789ABCDEF01"
           Copyright="Copyright (c) Skywere Industries"
@@ -50,14 +50,14 @@
 
     <Chain DisableSystemRestore="no">
       <!--
-        DisplayInternalUI=yes → full MSI wizard (FeatureTree: folder + Desktop shortcut).
+        DisplayInternalUI=yes â†’ full MSI wizard (FeatureTree: folder + Desktop shortcut).
         Do not force INSTALLFOLDER from the BA by default; MSI owns the directory dialog.
         Permanent="no": bundle uninstall removes the MSI.
         Visible="yes": MSI appears in Apps & features.
       -->
       <!--
         WiX v4/v5: use bal:DisplayInternalUICondition (DisplayInternalUI attribute removed).
-        WixBundleAction = 6 → Install — show MSI FeatureTree (folder + Desktop shortcut).
+        WixBundleAction = 6 â†’ Install â€” show MSI FeatureTree (folder + Desktop shortcut).
         Hide MSI UI on uninstall/repair so Apps & features stays clean.
       -->
       <MsiPackage Id="WindowsPatchManagerMsi"

@@ -15,6 +15,19 @@ public sealed class WindowsUpdateService
     private const string CategoryCriticalUpdates = "E0789628-CE08-4437-BE74-2495B842F43B";
     private const string CategoryDrivers = "EBFC1FC5-71A4-4F7B-9ACA-3B9A503104A0";
 
+    /// <summary>Microsoft Update (OEM drivers, other Microsoft products). Default AU on many PCs.</summary>
+    private const string MicrosoftUpdateServiceId = "7971f918-a847-4430-9279-4a52d1efe18d";
+
+    /// <summary>Microsoft Store app updates served through WUA.</summary>
+    private const string WindowsStoreServiceId = "855e8a7c-ecb4-4ca3-b045-1dfa50104289";
+
+    // ServerSelection: 0 = ssDefault (Automatic Updates), 2 = ssWindowsUpdate, 3 = ssOthers (ServiceID)
+    private const int ServerSelectionDefault = 0;
+    private const int ServerSelectionWindowsUpdate = 2;
+    private const int ServerSelectionOthers = 3;
+
+    private readonly record struct SearchTarget(string Label, int ServerSelection, string? ServiceId);
+
     private static readonly Regex CveRegex = new(
         @"CVE-\d{4}-\d{4,}",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -52,6 +65,14 @@ public sealed class WindowsUpdateService
         IProgress<ScanProgress>? progress,
         CancellationToken ct)
         => Task.Run(() => (IReadOnlyList<ProgramInfo>)SearchPending(softwareOnly: false, progress, ct), ct);
+
+    /// <summary>
+    /// Pending Microsoft Store app updates from the WUA Store service (if registered).
+    /// </summary>
+    public Task<IReadOnlyList<ProgramInfo>> SearchStoreAppUpdatesAsync(
+        IProgress<ScanProgress>? progress = null,
+        CancellationToken ct = default)
+        => Task.Run(() => (IReadOnlyList<ProgramInfo>)SearchStoreAppUpdates(progress, ct), ct);
 
     public Task<IReadOnlyList<ProgramInfo>> GetInstallHistoryAsync(
         bool driversOnly,
@@ -247,7 +268,7 @@ public sealed class WindowsUpdateService
         {
             dynamic session = CreateSession();
             dynamic searcher = session.CreateUpdateSearcher();
-            TrySetOnline(searcher);
+            ConfigureSearcher(searcher, ServerSelectionDefault, null);
             var criteria = "IsInstalled=0 and IsHidden=0 and Type='Software'";
             if (!_config.Config.WindowsUpdate.IncludeOptional)
                 criteria += " and BrowseOnly=0";
@@ -332,19 +353,19 @@ public sealed class WindowsUpdateService
         try
         {
             dynamic session = CreateSession();
-            dynamic searcher = session.CreateUpdateSearcher();
-            TrySetOnline(searcher);
 
             // Prefer security / critical categories first for software, then full software set.
+            // Driver updates from OEMs live on Microsoft Update and are almost always BrowseOnly
+            // (Settings → Optional updates). Never apply BrowseOnly=0 to driver searches.
             var criteriaList = softwareOnly
                 ? BuildSoftwareCriteria()
                 : new List<string>
                 {
                     "IsInstalled=0 and IsHidden=0 and Type='Driver'",
-                    "IsInstalled=0 and IsHidden=0"
+                    $"IsInstalled=0 and IsHidden=0 and CategoryIDs contains '{CategoryDrivers}'"
                 };
 
-            if (!_config.Config.WindowsUpdate.IncludeOptional)
+            if (softwareOnly && !_config.Config.WindowsUpdate.IncludeOptional)
             {
                 criteriaList = criteriaList
                     .Select(c => c.Contains("BrowseOnly=", StringComparison.Ordinal)
@@ -353,62 +374,109 @@ public sealed class WindowsUpdateService
                     .ToList();
             }
 
+            var targets = softwareOnly
+                ? new List<SearchTarget>
+                {
+                    new("Automatic Updates", ServerSelectionDefault, null),
+                    new("Microsoft Update", ServerSelectionOthers, MicrosoftUpdateServiceId)
+                }
+                : new List<SearchTarget>
+                {
+                    new("Microsoft Update", ServerSelectionOthers, MicrosoftUpdateServiceId),
+                    new("Automatic Updates", ServerSelectionDefault, null),
+                    new("Windows Update", ServerSelectionWindowsUpdate, null)
+                };
+
+            if (!softwareOnly)
+                EnsureUpdateService(MicrosoftUpdateServiceId, "Microsoft Update");
+
             List<ProgramInfo> list = [];
             Exception? lastError = null;
             var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var criteria in criteriaList)
+            foreach (var target in targets)
             {
                 ct.ThrowIfCancellationRequested();
+                dynamic searcher;
                 try
                 {
-                    _log.Info($"WU search criteria: {criteria}");
-                    progress?.Report(new ScanProgress
-                    {
-                        Message = $"Querying Windows Update ({label})…",
-                        Percent = 15
-                    });
-                    dynamic result = searcher.Search(criteria);
-                    // Pass Updates as object so MapUpdates is bound statically (not dynamic).
-                    object updatesObj = result.Updates;
-                    List<ProgramInfo> mapped = MapUpdates(updatesObj, softwareOnly, !softwareOnly, progress, ct);
-
-                    // For broad search without Type=, filter by type
-                    if (!criteria.Contains("Type=", StringComparison.Ordinal) &&
-                        !criteria.Contains("CategoryIDs", StringComparison.Ordinal))
-                    {
-                        mapped = mapped.Where(p => softwareOnly
-                            ? p.Source == PackageSource.WindowsUpdate
-                            : p.Source == PackageSource.Driver).ToList();
-                    }
-
-                    foreach (var item in mapped)
-                    {
-                        if (seenIds.Add(item.PackageId))
-                            list.Add(item);
-                    }
-
-                    // If we already have security hits, still continue to collect remaining software
-                    // unless SecurityUpdatesOnly and we only wanted category hits — still collect all
-                    // software then filter later in CVE pass.
-                    if (list.Count > 0 && criteria.Contains("CategoryIDs", StringComparison.Ordinal))
-                        continue;
-
-                    if (list.Count > 0 && criteria.Contains("Type='Software'", StringComparison.Ordinal))
-                        break;
-
-                    if (list.Count > 0 && !softwareOnly)
-                        break;
+                    searcher = session.CreateUpdateSearcher();
+                    ConfigureSearcher(searcher, target.ServerSelection, target.ServiceId);
                 }
                 catch (Exception ex)
                 {
                     lastError = ex;
-                    _log.Warn($"WU search failed for '{criteria}': {ex.Message}");
+                    _log.Warn($"WU searcher [{target.Label}] could not be created: {ex.Message}");
+                    continue;
                 }
+
+                foreach (var criteria in criteriaList)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        _log.Info($"WU search [{target.Label}]: {criteria}");
+                        progress?.Report(new ScanProgress
+                        {
+                            Message = $"Querying {target.Label} ({label})…",
+                            Percent = 15
+                        });
+                        dynamic result = searcher.Search(criteria);
+                        // Pass Updates as object so MapUpdates is bound statically (not dynamic).
+                        object updatesObj = result.Updates;
+                        List<ProgramInfo> mapped = MapUpdates(updatesObj, softwareOnly, !softwareOnly, progress, ct);
+
+                        // For broad search without Type=, filter by type
+                        if (!criteria.Contains("Type=", StringComparison.Ordinal) &&
+                            !criteria.Contains("CategoryIDs", StringComparison.Ordinal))
+                        {
+                            mapped = mapped.Where(p => softwareOnly
+                                ? p.Source == PackageSource.WindowsUpdate
+                                : p.Source == PackageSource.Driver).ToList();
+                        }
+
+                        var added = 0;
+                        foreach (var item in mapped)
+                        {
+                            if (seenIds.Add(item.PackageId))
+                            {
+                                list.Add(item);
+                                added++;
+                            }
+                        }
+
+                        _log.Info(
+                            $"WU search [{target.Label}] returned {mapped.Count} row(s), {added} new " +
+                            $"(running total {list.Count}).");
+
+                        // If we already have security hits, still continue to collect remaining software
+                        if (list.Count > 0 && criteria.Contains("CategoryIDs", StringComparison.Ordinal))
+                            continue;
+
+                        if (list.Count > 0 && criteria.Contains("Type='Software'", StringComparison.Ordinal))
+                            break;
+
+                        if (list.Count > 0 && !softwareOnly &&
+                            criteria.Contains("Type='Driver'", StringComparison.Ordinal))
+                            break;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastError = ex;
+                        _log.Warn($"WU search [{target.Label}] failed for '{criteria}': {ex.Message}");
+                    }
+                }
+
+                // Drivers: keep going across services so optional OEM updates are not missed.
+                // Software: default AU is enough once we have hits.
+                if (softwareOnly && list.Count > 0)
+                    break;
             }
 
             if (list.Count == 0 && lastError is not null)
                 _log.Warn($"Windows Update returned no results. Last error: {lastError.Message}");
+            else if (list.Count == 0)
+                _log.Info($"WU {label}: catalog is empty on Automatic Updates / Microsoft Update / Windows Update.");
 
             if (_config.Config.WindowsUpdate.PrioritizeSecurity && softwareOnly)
             {
@@ -466,7 +534,7 @@ public sealed class WindowsUpdateService
         {
             dynamic session = CreateSession();
             dynamic searcher = session.CreateUpdateSearcher();
-            TrySetOnline(searcher);
+            ConfigureSearcher(searcher, ServerSelectionDefault, null);
 
             int total;
             try
@@ -965,47 +1033,66 @@ public sealed class WindowsUpdateService
             });
 
             dynamic session = CreateSession();
-            dynamic searcher = session.CreateUpdateSearcher();
-            TrySetOnline(searcher);
-
-            dynamic searchResult = searcher.Search("IsInstalled=0 and IsHidden=0");
             dynamic found = null!;
             var matched = false;
             var targetKbs = ExtractKbNumbers(program.KbId);
 
-            for (var i = 0; i < (int)searchResult.Updates.Count; i++)
+            var installTargets = new List<SearchTarget>
             {
-                dynamic u = searchResult.Updates.Item(i);
-                string id = Safe(() => (string)u.Identity.UpdateID) ?? "";
-                string title = Safe(() => (string)u.Title) ?? "";
+                new("Automatic Updates", ServerSelectionDefault, null),
+                new("Microsoft Update", ServerSelectionOthers, MicrosoftUpdateServiceId),
+                new("Windows Update", ServerSelectionWindowsUpdate, null)
+            };
 
-                if (string.Equals(id, program.PackageId, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(title, program.Name, StringComparison.OrdinalIgnoreCase))
-                {
-                    found = u;
-                    matched = true;
+            foreach (var target in installTargets)
+            {
+                if (matched)
                     break;
-                }
-
-                if (targetKbs.Count > 0)
+                try
                 {
-                    string desc = "";
-                    try { desc = (string)u.Description ?? ""; } catch { /* ignore */ }
-                    object updateObj = u;
-                    var updateKbs = ExtractKbIdsFromUpdate(updateObj, title, desc);
-                    var updateNums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var kb in updateKbs)
-                    {
-                        foreach (var n in ExtractKbNumbers(kb))
-                            updateNums.Add(n);
-                    }
+                    dynamic searcher = session.CreateUpdateSearcher();
+                    ConfigureSearcher(searcher, target.ServerSelection, target.ServiceId);
+                    dynamic searchResult = searcher.Search("IsInstalled=0 and IsHidden=0");
 
-                    if (targetKbs.Any(n => updateNums.Contains(n)))
+                    for (var i = 0; i < (int)searchResult.Updates.Count; i++)
                     {
-                        found = u;
-                        matched = true;
-                        break;
+                        dynamic u = searchResult.Updates.Item(i);
+                        string id = Safe(() => (string)u.Identity.UpdateID) ?? "";
+                        string title = Safe(() => (string)u.Title) ?? "";
+
+                        if (string.Equals(id, program.PackageId, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(title, program.Name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            found = u;
+                            matched = true;
+                            break;
+                        }
+
+                        if (targetKbs.Count > 0)
+                        {
+                            string desc = "";
+                            try { desc = (string)u.Description ?? ""; } catch { /* ignore */ }
+                            object updateObj = u;
+                            var updateKbs = ExtractKbIdsFromUpdate(updateObj, title, desc);
+                            var updateNums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var kb in updateKbs)
+                            {
+                                foreach (var n in ExtractKbNumbers(kb))
+                                    updateNums.Add(n);
+                            }
+
+                            if (targetKbs.Any(n => updateNums.Contains(n)))
+                            {
+                                found = u;
+                                matched = true;
+                                break;
+                            }
+                        }
                     }
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn($"WU install search [{target.Label}] failed: {ex.Message}");
                 }
             }
 
@@ -1026,6 +1113,13 @@ public sealed class WindowsUpdateService
                     "Update is no longer available from Windows Update (may have been installed or superseded).");
             }
 
+            // Firmware / driver packages often block forever if the EULA was never accepted.
+            TryAcceptEula(found);
+
+            var isDriverOrFirmware = program.Source == PackageSource.Driver ||
+                                     program.Category == UpdateCategory.Drivers ||
+                                     LooksLikeFirmwareOrDriver(program.Name);
+
             dynamic toDownload = Activator.CreateInstance(Type.GetTypeFromProgID("Microsoft.Update.UpdateColl")!)!;
             toDownload.Add(found);
 
@@ -1041,9 +1135,13 @@ public sealed class WindowsUpdateService
 
             dynamic downloader = session.CreateUpdateDownloader();
             downloader.Updates = toDownload;
+            // Do not force quiet download for drivers/firmware — OEM packages may need interaction.
+            try { downloader.IsForced = false; } catch { /* ignore */ }
             dynamic downloadResult = downloader.Download();
-            if ((int)downloadResult.ResultCode != 2)
-                throw new InvalidOperationException($"Download failed (code {(int)downloadResult.ResultCode}).");
+            var downloadCode = (int)downloadResult.ResultCode;
+            // 2 = Succeeded, 3 = SucceededWithErrors
+            if (downloadCode is not (2 or 3))
+                throw new InvalidOperationException($"Download failed (code {downloadCode}).");
 
             progress?.Report(new UpdateProgress
             {
@@ -1052,7 +1150,9 @@ public sealed class WindowsUpdateService
                 Completed = completed,
                 Total = total,
                 ItemPercent = 70,
-                Message = "Installing…"
+                Message = isDriverOrFirmware
+                    ? "Installing (firmware/drivers can take several minutes)…"
+                    : "Installing…"
             });
 
             dynamic toInstall = Activator.CreateInstance(Type.GetTypeFromProgID("Microsoft.Update.UpdateColl")!)!;
@@ -1062,15 +1162,54 @@ public sealed class WindowsUpdateService
 
             dynamic installer = session.CreateUpdateInstaller();
             installer.Updates = toInstall;
+
+            // ForceQuiet=true often hangs or fails OEM firmware that expects a UI or reboot prompt.
+            // Prefer non-forced install for drivers/firmware; respect Silent only for software.
+            var forceQuiet = _config.Config.UpdateBehavior.Silent && !isDriverOrFirmware;
+            try { installer.ForceQuiet = forceQuiet; } catch { /* ignore */ }
+            try { installer.AllowSourcePrompts = !forceQuiet; } catch { /* ignore */ }
+
+            _log.Info(
+                $"WU install starting: {program.Name} " +
+                $"(driver/firmware={isDriverOrFirmware}, ForceQuiet={forceQuiet})");
+
             dynamic installResult = installer.Install();
             var code = (int)installResult.ResultCode;
+            // 2 = Succeeded, 3 = SucceededWithErrors, 5 = Abort / cancelled sometimes seen on reboot-needed
             result.Success = code is 2 or 3;
             result.ErrorMessage = result.Success ? string.Empty : $"Install result code {code}";
+
+            var rebootRequired = false;
+            try { rebootRequired = (bool)installResult.RebootRequired; } catch { /* ignore */ }
+
             if (result.Success)
             {
                 program.UpdateAvailable = false;
                 program.LastUpdated = DateTime.Now;
                 program.Version = program.AvailableVersion;
+                if (rebootRequired)
+                {
+                    program.Notes = string.IsNullOrWhiteSpace(program.Notes)
+                        ? "Installed — reboot required to finish"
+                        : program.Notes + " · Reboot required";
+                    result.Output = "RebootRequired";
+                    _log.Warn($"{program.Name}: installed successfully but a reboot is required to finish.");
+                }
+                else
+                {
+                    _log.Success($"WU install completed: {program.Name}");
+                }
+            }
+            else if (rebootRequired)
+            {
+                // Some firmware returns a non-success code while still needing reboot to apply.
+                result.Success = true;
+                result.ErrorMessage = string.Empty;
+                result.Output = "RebootRequired";
+                program.UpdateAvailable = false;
+                program.LastUpdated = DateTime.Now;
+                program.Notes = "Reboot required to complete install";
+                _log.Warn($"{program.Name}: install reported code {code} with RebootRequired — treating as pending reboot.");
             }
         }
         catch (Exception ex)
@@ -1081,6 +1220,11 @@ public sealed class WindowsUpdateService
         }
 
         result.EndTime = DateTime.Now;
+        var doneMessage = result.Success
+            ? (string.Equals(result.Output, "RebootRequired", StringComparison.Ordinal)
+                ? "Installed — reboot required"
+                : "Installed")
+            : result.ErrorMessage;
         progress?.Report(new UpdateProgress
         {
             ProgramName = program.Name,
@@ -1090,32 +1234,125 @@ public sealed class WindowsUpdateService
             Total = total,
             ItemPercent = 100,
             OverallPercent = total == 0 ? 100 : (int)((completed + 1) * 100.0 / total),
-            Message = result.Success ? "Installed" : result.ErrorMessage
+            Message = doneMessage
         });
         return result;
+    }
+
+    private static void TryAcceptEula(dynamic update)
+    {
+        try
+        {
+            if (update.EulaAccepted is bool accepted && !accepted)
+                update.AcceptEula();
+        }
+        catch
+        {
+            try { update.AcceptEula(); } catch { /* ignore */ }
+        }
+    }
+
+    private static bool LooksLikeFirmwareOrDriver(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        return name.Contains("firmware", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("bios", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("uefi", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("driver", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private List<ProgramInfo> SearchStoreAppUpdates(
+        IProgress<ScanProgress>? progress,
+        CancellationToken ct)
+    {
+        progress?.Report(new ScanProgress { Message = "Querying Microsoft Store update service…", Percent = 20 });
+        EnsureUpdateService(WindowsStoreServiceId, "Windows Store");
+
+        try
+        {
+            dynamic session = CreateSession();
+            dynamic searcher = session.CreateUpdateSearcher();
+            ConfigureSearcher(searcher, ServerSelectionOthers, WindowsStoreServiceId);
+            _log.Info($"WU search [Windows Store]: IsInstalled=0 and IsHidden=0");
+            dynamic result = searcher.Search("IsInstalled=0 and IsHidden=0");
+            object updatesObj = result.Updates;
+            var mapped = MapUpdates(updatesObj, preferSoftware: true, driversOnly: false, progress, ct);
+            foreach (var p in mapped)
+            {
+                p.Source = PackageSource.Appx;
+                p.Origin = "Appx";
+                p.Category = UpdateCategory.Programs;
+            }
+
+            _log.Info($"Windows Store WU service returned {mapped.Count} pending app update(s).");
+            return mapped;
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"Windows Store WU search failed: {ex.Message}");
+            return [];
+        }
     }
 
     private static dynamic CreateSession()
     {
         var type = Type.GetTypeFromProgID("Microsoft.Update.Session")
                    ?? throw new InvalidOperationException("Microsoft.Update.Session COM is not available on this system.");
-        return Activator.CreateInstance(type)
+        dynamic session = Activator.CreateInstance(type)
                ?? throw new InvalidOperationException("Could not create Windows Update session.");
+        try { session.ClientApplicationID = "Windows Patch Manager"; } catch { /* ignore */ }
+        return session;
     }
 
-    private void TrySetOnline(dynamic searcher)
+    private static void ConfigureSearcher(dynamic searcher, int serverSelection, string? serviceId)
     {
-        try
+        try { searcher.Online = true; } catch { /* ignore */ }
+        try { searcher.ServerSelection = serverSelection; } catch { /* ignore */ }
+        if (serverSelection == ServerSelectionOthers && !string.IsNullOrWhiteSpace(serviceId))
         {
-            // ssWindowsUpdate = 2 → Microsoft Update / Windows Update online
-            searcher.ServerSelection = 2;
-        }
-        catch
-        {
-            try { searcher.Online = true; } catch { /* ignore */ }
+            try { searcher.ServiceID = serviceId; } catch { /* ignore */ }
         }
 
         try { searcher.IncludePotentiallySupersededUpdates = false; } catch { /* ignore */ }
+    }
+
+    private void EnsureUpdateService(string serviceId, string label)
+    {
+        try
+        {
+            var type = Type.GetTypeFromProgID("Microsoft.Update.ServiceManager");
+            if (type is null)
+                return;
+
+            dynamic mgr = Activator.CreateInstance(type)!;
+            try { mgr.ClientApplicationID = "Windows Patch Manager"; } catch { /* ignore */ }
+
+            try
+            {
+                dynamic services = mgr.Services;
+                var count = (int)services.Count;
+                for (var i = 0; i < count; i++)
+                {
+                    string id = "";
+                    try { id = (string)services.Item(i).ServiceID; } catch { /* ignore */ }
+                    if (id.Equals(serviceId, StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+            }
+            catch
+            {
+                // fall through to AddService2
+            }
+
+            // asfAllowPendingRegistration | asfAllowOnlineRegistration | asfRegisterServiceWithAU
+            mgr.AddService2(serviceId, 7, "");
+            _log.Info($"Registered Windows Update service '{label}' ({serviceId}).");
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"Could not register update service '{label}': {ex.Message}");
+        }
     }
 
     private static string? Safe(Func<string> f)

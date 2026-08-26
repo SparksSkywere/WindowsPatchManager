@@ -102,9 +102,18 @@ public static partial class AppOriginEnricher
             p.Origin.Equals("windows", StringComparison.OrdinalIgnoreCase) ||
             p.Origin.Equals("unknown", StringComparison.OrdinalIgnoreCase))
         {
-            var origin = DetectOrigin(location, publisher, name, id, notes, p.Source);
-            if (!string.IsNullOrWhiteSpace(origin))
-                p.Origin = origin;
+            // Dedicated updaters already stamped a filterable source label (Appx, VS Code, …).
+            if (PackageSourceNames.IsDedicatedUpdater(p.Source) &&
+                p.Source is not PackageSource.GitHub and not PackageSource.WindowsUpdate and not PackageSource.Driver)
+            {
+                p.Origin = PackageSourceNames.For(p.Source);
+            }
+            else
+            {
+                var origin = DetectOrigin(location, publisher, name, id, notes, p.Source);
+                if (!string.IsNullOrWhiteSpace(origin))
+                    p.Origin = origin;
+            }
         }
 
         // 2) Publisher fill-in (do not overwrite real studios like Re-Logic)
@@ -186,19 +195,7 @@ public static partial class AppOriginEnricher
         if (n.Contains("steam") && (n.Contains("game") || loc.Contains("steam")))
             return "Steam";
 
-        return source switch
-        {
-            PackageSource.Winget => "winget",
-            PackageSource.Chocolatey => "chocolatey",
-            PackageSource.GitHub => "GitHub",
-            PackageSource.WindowsUpdate => "Windows Update",
-            PackageSource.Driver => "Driver",
-            PackageSource.MicrosoftStore => "Microsoft Store",
-            PackageSource.Wsl => "WSL",
-            PackageSource.Office => "Microsoft Office",
-            PackageSource.Registry => "Windows",
-            _ => "Windows"
-        };
+        return PackageSourceNames.For(source);
     }
 
     private static string? InferPublisher(string location, string name, string packageId, string? origin)

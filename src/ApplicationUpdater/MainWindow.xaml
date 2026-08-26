@@ -6,7 +6,7 @@
         mc:Ignorable="d"
         Title="Windows Patch Manager"
         Height="720" Width="1100"
-        MinHeight="520" MinWidth="860"
+        MinHeight="520" MinWidth="940"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource WindowBackgroundBrush}"
         Foreground="{DynamicResource PrimaryTextBrush}"
@@ -130,9 +130,15 @@
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" HorizontalAlignment="Right">
                     <TextBlock Text="Filter:" VerticalAlignment="Center" Margin="0,0,6,0"
                                Style="{StaticResource MutedTextStyle}"/>
-                    <TextBox Width="200" VerticalAlignment="Center"
+                    <TextBox Width="160" VerticalAlignment="Center"
                              Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                             ToolTip="Filter the current list"/>
+                             ToolTip="Filter the current list by name, id, publisher, source, CVE, or KB"/>
+                    <TextBlock Text="Source:" VerticalAlignment="Center" Margin="10,0,6,0"
+                               Style="{StaticResource MutedTextStyle}"/>
+                    <ComboBox Width="168" VerticalAlignment="Center"
+                              ItemsSource="{Binding SourceFilterOptions}"
+                              SelectedItem="{Binding SelectedSourceFilter}"
+                              ToolTip="Show only rows from this update source (Appx, VS Code, winget, Store, …)"/>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -181,7 +187,8 @@
                 </StackPanel>
             </StatusBarItem>
             <StatusBarItem HorizontalAlignment="Right">
-                <Button Content="Cancel" Padding="8,1" Margin="6,0,0,0"
+                <Button Content="Cancel" Padding="8,2" Margin="6,0,0,0" MinWidth="72"
+                        Style="{StaticResource SecondaryButtonStyle}"
                         Command="{Binding CancelCommand}"
                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}"/>
             </StatusBarItem>
@@ -262,22 +269,27 @@
                             </ListView.ContextMenu>
                             <ListView.View>
                                 <GridView ColumnHeaderContainerStyle="{StaticResource ThemedGridViewColumnHeader}">
-                                    <GridViewColumn Width="40">
+                                    <GridViewColumn Width="48">
                                         <GridViewColumn.Header>
-                                            <!-- Select / deselect all rows; shows indeterminate when partially selected -->
-                                            <CheckBox IsThreeState="True"
+                                            <!-- Select / deselect all — only the checkbox toggles (header padding does not) -->
+                                            <CheckBox Style="{StaticResource LargeCheckBoxStyle}"
+                                                      IsThreeState="True"
                                                       IsChecked="{Binding DataContext.SelectAllChecked, RelativeSource={RelativeSource AncestorType=ListView}, Mode=OneWay}"
                                                       Command="{Binding DataContext.ToggleSelectAllCommand, RelativeSource={RelativeSource AncestorType=ListView}}"
                                                       ToolTip="Select all / deselect all"
                                                       HorizontalAlignment="Center"
                                                       VerticalAlignment="Center"
-                                                      Focusable="False"/>
+                                                      Focusable="False"
+                                                      ClickMode="Press"/>
                                         </GridViewColumn.Header>
                                         <GridViewColumn.CellTemplate>
                                             <DataTemplate>
-                                                <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                <CheckBox Style="{StaticResource LargeCheckBoxStyle}"
+                                                          IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                           HorizontalAlignment="Center"
-                                                          ToolTip="Select this item"/>
+                                                          VerticalAlignment="Center"
+                                                          ToolTip="Select this item"
+                                                          Focusable="False"/>
                                             </DataTemplate>
                                         </GridViewColumn.CellTemplate>
                                     </GridViewColumn>

@@ -59,12 +59,20 @@ public partial class App : Application
         var chocolatey = new ChocolateyService(_log);
         var wsl = new WslUpdateService(config, _log);
         var office = new OfficeUpdateService(config, _log);
-        var detector = new ProgramDetectorService(config, winget, chocolatey, wsl, office, _log, unknownVersions);
-        var installer = new UpdateInstallerService(config, winget, chocolatey, wsl, office, _log, unknownVersions);
         var github = new GitHubUpdateService(config, _log);
         var msrc = new MsrcCveService(config, _log);
         var windowsUpdate = new WindowsUpdateService(config, _log, msrc);
-        var patchManager = new PatchManagerService(config, detector, installer, winget, github, windowsUpdate, wsl, office, _log);
+        var extra = new ExtraUpdateSourceHub(
+            new VsCodeUpdateService(config, _log),
+            new AppxUpdateService(config, _log, winget, windowsUpdate),
+            new ScoopService(config, _log),
+            new VisualStudioUpdateService(config, _log),
+            new DotNetToolUpdateService(config, _log),
+            new PowerShellGalleryService(config, _log),
+            _log);
+        var detector = new ProgramDetectorService(config, winget, chocolatey, wsl, office, extra, _log, unknownVersions);
+        var installer = new UpdateInstallerService(config, winget, chocolatey, wsl, office, extra, _log, unknownVersions);
+        var patchManager = new PatchManagerService(config, detector, installer, winget, github, windowsUpdate, wsl, office, extra, _log);
         var scheduler = new SchedulerService(_log);
 
         if (CliHost.ShouldRunCli(e.Args))

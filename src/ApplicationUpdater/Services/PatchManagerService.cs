@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using ApplicationUpdater.Helpers;
 using ApplicationUpdater.Models;
 
 namespace ApplicationUpdater.Services;
@@ -17,6 +18,7 @@ public sealed class PatchManagerService
     private readonly WindowsUpdateService _windowsUpdate;
     private readonly WslUpdateService _wsl;
     private readonly OfficeUpdateService _office;
+    private readonly ExtraUpdateSourceHub _extra;
     private readonly LogService _log;
 
     public IReadOnlyList<ProgramInfo> Programs { get; private set; } = [];
@@ -32,6 +34,7 @@ public sealed class PatchManagerService
         WindowsUpdateService windowsUpdate,
         WslUpdateService wsl,
         OfficeUpdateService office,
+        ExtraUpdateSourceHub extra,
         LogService log)
     {
         _config = config;
@@ -42,6 +45,7 @@ public sealed class PatchManagerService
         _windowsUpdate = windowsUpdate;
         _wsl = wsl;
         _office = office;
+        _extra = extra;
         _log = log;
     }
 
@@ -177,13 +181,36 @@ public sealed class PatchManagerService
         CancellationToken ct = default)
     {
         var results = new Dictionary<string, UpdateResult>(StringComparer.OrdinalIgnoreCase);
-        var list = programs.ToList();
+
+        // Collapse duplicate package ids / near-duplicate names so the same product is not
+        // upgraded twice in one run (e.g. winget row + Appx/ARP alias sharing an id).
+        var list = DeduplicateUpdateBatch(programs);
         var total = list.Count;
         var completed = 0;
+        var succeededIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var program in list)
         {
             ct.ThrowIfCancellationRequested();
+
+            if (!string.IsNullOrWhiteSpace(program.PackageId) &&
+                succeededIds.Contains(program.PackageId))
+            {
+                program.UpdateAvailable = false;
+                program.AvailableVersion = string.Empty;
+                results[program.DisplayKey] = new UpdateResult
+                {
+                    Program = program,
+                    Success = true,
+                    ErrorMessage = string.Empty,
+                    StartTime = DateTime.Now,
+                    EndTime = DateTime.Now
+                };
+                completed++;
+                _log.Info($"Skipping {program.Name}: same package id already updated in this run.");
+                continue;
+            }
+
             progress?.Report(new UpdateProgress
             {
                 ProgramName = program.Name,
@@ -205,6 +232,8 @@ public sealed class PatchManagerService
                 result = await _wsl.UpgradeAsync(program, progress, completed, total, ct).ConfigureAwait(false);
             else if (program.Source is PackageSource.Office)
                 result = await _office.UpgradeAsync(program, progress, completed, total, ct).ConfigureAwait(false);
+            else if (_extra.Handles(program.Source))
+                result = await _extra.UpgradeAsync(program, progress, completed, total, ct).ConfigureAwait(false);
             else
             {
                 var map = await _installer.InstallUpdatesAsync([program], new Progress<UpdateProgress>(p =>
@@ -235,11 +264,49 @@ public sealed class PatchManagerService
                     program.LastUpdated = DateTime.Now;
             }
 
+            if (result.Success && !string.IsNullOrWhiteSpace(program.PackageId))
+                succeededIds.Add(program.PackageId);
+
             results[program.DisplayKey] = result;
             completed++;
         }
 
         return results;
+    }
+
+    /// <summary>One row per package id (and normalized product name) for a single update run.</summary>
+    private static List<ProgramInfo> DeduplicateUpdateBatch(IReadOnlyList<ProgramInfo> programs)
+    {
+        static string Normalize(string name)
+        {
+            var chars = name.ToLowerInvariant()
+                .Where(ch => char.IsLetterOrDigit(ch))
+                .ToArray();
+            return new string(chars);
+        }
+
+        var ordered = programs
+            .OrderBy(p => PackageSourceNames.DedupPriority(p.Source))
+            .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<ProgramInfo>();
+
+        foreach (var p in ordered)
+        {
+            if (!string.IsNullOrWhiteSpace(p.PackageId) && !seenIds.Add(p.PackageId))
+                continue;
+
+            var nameKey = Normalize(p.Name);
+            if (!string.IsNullOrEmpty(nameKey) && !seenNames.Add(nameKey))
+                continue;
+
+            result.Add(p);
+        }
+
+        return result;
     }
 
     public Task<UpdateResult> UpdateOneAsync(ProgramInfo program, CancellationToken ct = default)
@@ -250,6 +317,7 @@ public sealed class PatchManagerService
                 _windowsUpdate.InstallAsync(program, null, 0, 1, ct),
             PackageSource.Wsl => _wsl.UpgradeAsync(program, null, 0, 1, ct),
             PackageSource.Office => _office.UpgradeAsync(program, null, 0, 1, ct),
+            _ when _extra.Handles(program.Source) => _extra.UpgradeAsync(program, null, 0, 1, ct),
             _ => _installer.InstallSingleAsync(program, ct)
         };
 

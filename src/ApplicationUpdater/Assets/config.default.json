@@ -33,6 +33,30 @@
     "microsoftOffice": {
       "enabled": true,
       "priority": 6
+    },
+    "appx": {
+      "enabled": true,
+      "priority": 7
+    },
+    "vsCode": {
+      "enabled": true,
+      "priority": 8
+    },
+    "scoop": {
+      "enabled": true,
+      "priority": 9
+    },
+    "visualStudio": {
+      "enabled": true,
+      "priority": 10
+    },
+    "dotNetTool": {
+      "enabled": true,
+      "priority": 11
+    },
+    "powerShellGallery": {
+      "enabled": true,
+      "priority": 12
     }
   },
   "github": {

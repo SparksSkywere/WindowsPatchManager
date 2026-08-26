@@ -14,13 +14,13 @@
 
   <Package Name="Windows Patch Manager"
            Language="1033"
-           Version="2.3.2"
+           Version="2.4.1"
            Manufacturer="Skywere Industries"
            UpgradeCode="A1B2C3D4-E5F6-4789-A012-3456789ABCDE"
            Scope="perMachine"
            InstallerVersion="500">
 
-    <SummaryInformation Description="Manage software updates on Windows (winget, Store, WSL, Office, Windows Update / CVE)."
+    <SummaryInformation Description="Manage software updates on Windows (winget, Store, Appx, VS Code, Scoop, WSL, Office, Windows Update / CVE)."
                         Manufacturer="Skywere Industries" />
 
     <!--

@@ -18,7 +18,7 @@
                     Style="{StaticResource PrimaryButtonStyle}"/>
             <Button Content="Cancel" Width="88" Height="28"
                     IsCancel="True" Click="Cancel_Click"
-                    Style="{StaticResource ToolbarButtonStyle}"/>
+                    Style="{StaticResource SecondaryButtonStyle}"/>
         </StackPanel>
 
         <TabControl>
@@ -101,7 +101,13 @@
                                   Margin="20,0,0,0"
                                   IsEnabled="{Binding WslEnabled}"/>
                         <CheckBox Content="Microsoft Office / Microsoft 365 (Click-to-Run)" IsChecked="{Binding MicrosoftOfficeEnabled}"/>
-                        <TextBlock Text="Store apps use winget’s msstore source. WSL uses wsl --update and optional in-distro package managers. Office uses OfficeC2RClient."
+                        <CheckBox Content="Appx / MSIX (Windows Store packages + Store update scan)" IsChecked="{Binding AppxEnabled}"/>
+                        <CheckBox Content="Visual Studio Code (native updater, including Insiders / VSCodium / Cursor)" IsChecked="{Binding VsCodeEnabled}"/>
+                        <CheckBox Content="Scoop" IsChecked="{Binding ScoopEnabled}"/>
+                        <CheckBox Content="Visual Studio Installer" IsChecked="{Binding VisualStudioEnabled}"/>
+                        <CheckBox Content=".NET global tools (dotnet tool)" IsChecked="{Binding DotNetToolEnabled}"/>
+                        <CheckBox Content="PowerShell Gallery modules" IsChecked="{Binding PowerShellGalleryEnabled}"/>
+                        <TextBlock Text="Each updater is also a Source value so you can filter the list. Store apps use winget msstore and/or Appx. VS Code uses its own update service (not only winget). WSL uses wsl --update. Office uses OfficeC2RClient. Scoop, Visual Studio Installer, dotnet tool, and PowerShell Gallery are queried when installed. Independent sources are scanned in parallel."
                                    Style="{StaticResource MutedTextStyle}" Margin="0,6,0,0" TextWrapping="Wrap"/>
 
                         <TextBlock Text="GitHub tracked projects" Style="{StaticResource SectionHeaderStyle}" Margin="0,18,0,8"/>
