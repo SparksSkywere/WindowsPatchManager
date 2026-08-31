@@ -2,23 +2,24 @@
 **/bin/
 **/obj/
 **/publish/
-installer/publish/
-installer/ApplicationUpdater.msi
-installer/ApplicationUpdater-Setup.exe
-installer/WindowsPatchManager.msi
-installer/WindowsPatchManager-Setup.exe
-# WiX project sources under installer/wix/ are tracked; bin/obj already ignored above
 artifacts/
 dist/
+installer/publish/
+installer/*.msi
+installer/*-Setup.exe
 *.user
 *.suo
 *.userosscache
 *.sln.docstates
 .vs/
 *.log
+*.wixpdb
+*.nupkg
+TestResults/
 cli-out.txt
 cli-err.txt
 
 ## OS
 Thumbs.db
 Desktop.ini
+ehthumbs.db

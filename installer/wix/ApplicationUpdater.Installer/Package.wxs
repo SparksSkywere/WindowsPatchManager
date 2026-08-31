@@ -1,7 +1,7 @@
 ﻿<?xml version="1.0" encoding="UTF-8"?>
 <!--
   Windows Installer package (MSI) for Windows Patch Manager.
-  Feature tree UI: browse install folder + optional Desktop shortcut (off by default).
+  Feature tree UI: browse install folder + Start Menu and Desktop shortcuts (on by default).
 
   Upgrade / uninstall:
   - Stable UpgradeCode + MajorUpgrade removes previous installs (including same version rebuilds).
@@ -59,26 +59,32 @@
                            TerminateProcess="2000"
                            PromptToContinue="no" />
 
-    <!-- Feature tree: required app files + optional desktop shortcut (Level 2 = off by default). -->
+    <!-- Feature tree: required app files + Start Menu and Desktop shortcuts (Level 1 = on by default). -->
     <ui:WixUI Id="WixUI_FeatureTree" />
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
 
     <Feature Id="ProductFeature"
              Title="Windows Patch Manager"
-             Description="Program files and Start Menu shortcuts"
+             Description="Program files"
              Level="1"
              ConfigurableDirectory="INSTALLFOLDER"
              AllowAbsent="no"
              Display="expand">
       <ComponentGroupRef Id="ProductComponents" />
       <ComponentRef Id="AppRegistration" />
-      <ComponentRef Id="AppShortcuts" />
 
-      <!-- Level 2 > default INSTALLLEVEL (1) → not installed unless the user checks it on the Features page -->
+      <Feature Id="StartMenuShortcutFeature"
+               Title="Start Menu shortcuts"
+               Description="Create shortcuts under Start Menu\Skywere Industries"
+               Level="1"
+               AllowAbsent="yes">
+        <ComponentRef Id="AppShortcuts" />
+      </Feature>
+
       <Feature Id="DesktopShortcutFeature"
                Title="Desktop shortcut"
                Description="Create a Windows Patch Manager shortcut on the Desktop"
-               Level="2"
+               Level="1"
                AllowAbsent="yes">
         <ComponentRef Id="DesktopShortcutComponent" />
       </Feature>
@@ -95,7 +101,7 @@
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="AppProgramMenuFolder" Name="Windows Patch Manager" />
+      <Directory Id="AppProgramMenuFolder" Name="Skywere Industries" />
     </StandardDirectory>
 
     <StandardDirectory Id="DesktopFolder" />
